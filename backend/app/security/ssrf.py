@@ -114,92 +114,119 @@ def validate_scan_url(url: str, *, allow_local: bool = False) -> str:
         return url
 
     if allow_local:
-        # Local/lab targets may still point at LAN addresses the operator owns.
-        return url
+        # Lab/local targets: hostnames must resolve and EVERY answer must be
+        # loopback. RFC1918, link-local, metadata, and public answers are all
+        # rejected — a self-declared "lab" type is not a bypass.
+        ips = resolve_host_ips(hostname)  # fail closed on resolution errors
+        if ips and all(ip.is_loopback for ip in ips):
+            return url
+        raise TargetValidationError(
+            f"Lab/local target '{hostname}' resolves to a non-loopback address "
+            f"({ips[0] if ips else 'unresolvable'}); lab targets are restricted "
+            "to loopback destinations"
+        )
 
     _check_resolved_ips(hostname, resolve_host_ips(hostname))
     return url
 
 
-def pin_request_url(url: str, *, allow_local: bool = False) -> tuple[str, dict[str, str]]:
-    """Return ``(request_url, extra_headers)`` with DNS pinning applied.
+def pin_request_candidates(url: str) -> list[tuple[str, dict[str, str]]]:
+    """Return ordered ``(request_url, extra_headers)`` pinning candidates.
 
-    For plain-HTTP URLs whose host is a public hostname, the host is resolved
-    once, every answer is validated, and the request URL is rewritten to the
-    first validated IP while the original ``Host`` header is preserved. This
-    binds the validation decision to the actual connection destination and
-    removes the DNS-rebinding TOCTOU window for HTTP targets.
+    The host is resolved once, every answer is validated, and each validated
+    IP produces a candidate URL with the original ``Host`` header preserved.
+    Callers may try candidates in order (safe fallback across IPs).
 
-    HTTPS URLs and IP literals are returned unchanged (they are validated by
-    the caller/transport); localhost names pass through for local targets.
+    Non-HTTP URLs, IP literals, and local hostnames yield a single unchanged
+    candidate — they are validated by the caller.
     """
     parsed = urlparse(url)
     if parsed.scheme != "http" or not parsed.hostname:
-        return url, {}
+        return [(url, {})]
 
     hostname = parsed.hostname.lower()
     if _is_ip_literal(hostname) or _is_local_hostname(hostname):
-        return url, {}
+        return [(url, {})]
 
     ips = resolve_host_ips(hostname)
     _check_resolved_ips(hostname, ips)
-    if allow_local:
-        return url, {}
 
-    ip = ips[0]
     host_header = parsed.netloc  # includes non-default port if present
-    ip_text = f"[{ip}]" if ":" in str(ip) else str(ip)
-    pinned = urlunparse(
-        (
-            parsed.scheme,
-            f"{ip_text}{':' + str(parsed.port) if parsed.port else ''}",
-            parsed.path or "/",
-            parsed.params,
-            parsed.query,
-            parsed.fragment,
+    candidates: list[tuple[str, dict[str, str]]] = []
+    for ip in ips:
+        ip_text = f"[{ip}]" if ":" in str(ip) else str(ip)
+        pinned = urlunparse(
+            (
+                parsed.scheme,
+                f"{ip_text}{':' + str(parsed.port) if parsed.port else ''}",
+                parsed.path or "/",
+                parsed.params,
+                parsed.query,
+                parsed.fragment,
+            )
         )
-    )
-    return pinned, {"Host": host_header}
+        candidates.append((pinned, {"Host": host_header}))
+    return candidates
+
+
+def pin_request_url(url: str, *, allow_local: bool = False) -> tuple[str, dict[str, str]]:
+    """Backward-compatible wrapper returning the first pinning candidate."""
+    candidates = pin_request_candidates(url)
+    return candidates[0]
 
 
 class _PinnedTransportBase:
-    """Shared per-request validation/pinning with a per-host cache."""
+    """Per-request SSRF validation and HTTP DNS pinning.
+
+    Every request is validated independently — no host cache is kept, so a
+    cached result can never cause a later request to skip validation or
+    pinning. Plain-HTTP public hostnames are pinned to validated IPs (with
+    fallback across all resolved addresses); HTTPS and local targets are
+    validated per request but cannot be IP-pinned without breaking TLS.
+    """
+
+    # Errors that justify trying the next pinned IP candidate.
+    _RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
     def __init__(self, *, allow_local: bool = False) -> None:
         self.allow_local = allow_local
-        self._validated_hosts: set[str] = set()
 
-    def _prepare(self, request: httpx.Request) -> httpx.Request:
+    def _candidates(self, request: httpx.Request) -> list[tuple[str, dict[str, str]]]:
         url = str(request.url)
         host = request.url.host
         if host is None:
             raise httpx.ConnectError("Request URL has no host", request=request)
 
         parsed = urlparse(url)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        key = f"{parsed.scheme}://{host.lower()}:{port}"
-        if key in self._validated_hosts:
-            return request
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise httpx.ConnectError(f"Invalid port in URL: {exc}", request=request) from exc
+        if parsed.scheme not in {"http", "https"}:
+            raise httpx.ConnectError(f"Unsupported scheme '{parsed.scheme}'", request=request)
+        if parsed.username or parsed.password:
+            raise httpx.ConnectError("URLs with embedded credentials are not allowed", request=request)
 
-        # Full validation for this destination (scheme, credentials, DNS).
-        validate_scan_url(url, allow_local=self.allow_local)
+        hostname = host.lower()
+        try:
+            if (
+                not self.allow_local
+                and parsed.scheme == "http"
+                and not _is_ip_literal(hostname)
+                and not _is_local_hostname(hostname)
+            ):
+                # Pinning validates every resolved IP internally.
+                return pin_request_candidates(url)
+            validate_scan_url(url, allow_local=self.allow_local)
+        except TargetValidationError as exc:
+            raise httpx.ConnectError(str(exc), request=request) from exc
+        return [(url, {})]
 
-        # DNS pinning applies to plain-HTTP public hostnames only. HTTPS
-        # cannot be pinned without breaking TLS; local targets are exempt.
-        if (
-            not self.allow_local
-            and parsed.scheme == "http"
-            and not _is_ip_literal(host.lower())
-            and not _is_local_hostname(host.lower())
-        ):
-            pinned, extra = pin_request_url(url, allow_local=self.allow_local)
-            if pinned != url:
-                request.url = httpx.URL(pinned)
-                for header, value in extra.items():
-                    request.headers[header] = value
-
-        self._validated_hosts.add(key)
-        return request
+    def _apply(self, request: httpx.Request, url: str, headers: dict[str, str]) -> None:
+        if str(request.url) != url:
+            request.url = httpx.URL(url)
+        for header, value in headers.items():
+            request.headers[header] = value
 
 
 class PinnedSyncTransport(httpx.BaseTransport, _PinnedTransportBase):
@@ -210,7 +237,18 @@ class PinnedSyncTransport(httpx.BaseTransport, _PinnedTransportBase):
         self._inner = inner or httpx.HTTPTransport()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        return self._inner.handle_request(self._prepare(request))
+        candidates = self._candidates(request)
+        last_exc: Exception | None = None
+        for url, headers in candidates:
+            self._apply(request, url, headers)
+            try:
+                return self._inner.handle_request(request)
+            except self._RETRYABLE as exc:
+                last_exc = exc
+                continue
+        raise last_exc if last_exc is not None else httpx.ConnectError(
+            "No usable pinned destination", request=request
+        )
 
     def close(self) -> None:
         self._inner.close()
@@ -224,7 +262,18 @@ class PinnedAsyncTransport(httpx.AsyncBaseTransport, _PinnedTransportBase):
         self._inner = inner or httpx.AsyncHTTPTransport()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return await self._inner.handle_async_request(self._prepare(request))
+        candidates = self._candidates(request)
+        last_exc: Exception | None = None
+        for url, headers in candidates:
+            self._apply(request, url, headers)
+            try:
+                return await self._inner.handle_async_request(request)
+            except self._RETRYABLE as exc:
+                last_exc = exc
+                continue
+        raise last_exc if last_exc is not None else httpx.ConnectError(
+            "No usable pinned destination", request=request
+        )
 
     async def aclose(self) -> None:
         await self._inner.aclose()

@@ -1,5 +1,32 @@
 # Build Log
 
+## v0.3.1 — Adversarial Findings Remediation
+
+### Implemented (per docs/ADVERSARIAL_REVIEW_V0.3.0.md)
+
+- **V1**: removed `_validated_hosts` cache from pinned transports; every
+  request is validated and (for external HTTP) pinned. `pin_request_candidates`
+  returns ordered IP candidates; transports fall back across them on
+  connect-level errors only. Invalid ports/credentials → `ConnectError`.
+- **V2**: `validate_scan_url(allow_local=True)` now resolves hostnames and
+  requires ALL answers loopback; fail-closed on resolution errors. Applies
+  to scan targets and spec_url fetches.
+- **W2**: `run_scan` no longer mutates discovery `Endpoint` rows — checks get
+  `SimpleNamespace` copies with adjusted paths; findings link via explicit map.
+- **W6**: BOLA requires both responses to be JSON dicts.
+- **W7**: `#compare-baseline` stable selector in ScanDetail + e2e.
+- **P2**: SECURITY.md/README authorization-model clarification.
+
+### Tests (v0.3.1)
+
+- Backend: **104 passed** (+23: pinning-every-request, Host header, multi-IP
+  fallback, HTTPS unpinned, port/credentials, 8 lab-validation, 4 spec_url,
+  different-target concurrency, lock-release, timeout-partial, BOLA
+  asymmetry/3-accounts).
+- Frontend vitest 4 passed; build clean; Playwright 5/5 live.
+- V1/V2 old-code misbehavior reproduced before patching (documented in
+  ADVERSARIAL_REVIEW_V0.3.0.md remediation note).
+
 ## v0.3.0 — Security Hardening Sprint
 
 ### Implemented (per docs/SECOND_STAGE_REVIEW.md)

@@ -366,10 +366,10 @@ async def check_bola(ctx: ScanContext) -> list[FindingDraft]:
             if any(r is None for r in responses):
                 break
             if all(r.status_code == 200 for r in responses):
-                # Require at least one JSON-object response — a shared HTML
-                # page or error payload is not meaningful object evidence.
+                # Require BOTH responses to be JSON objects — asymmetric or
+                # non-object payloads are not meaningful object evidence.
                 payloads = [_safe_json(r.text) for r in responses]
-                if not any(isinstance(p, dict) for p in payloads):
+                if not all(isinstance(p, dict) for p in payloads):
                     continue
                 identical = responses[0].text == responses[1].text
                 findings.append(

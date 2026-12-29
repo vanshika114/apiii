@@ -106,3 +106,115 @@ def test_interrupted_scan_recovered_on_startup(target: dict) -> None:
         assert scan.finished_at is not None
     finally:
         session.close()
+
+
+# --- v0.3.1: additional lifecycle negative tests -----------------------------
+
+
+def test_scans_on_different_targets_run_concurrently(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Locks are per-target: two different targets must both proceed."""
+    import app.api.scans as scans_api
+
+    ids = []
+    for name in ("T-A", "T-B"):
+        r = client.post(
+            "/api/targets",
+            json={"name": name, "base_url": "http://127.0.0.1:9", "target_type": "lab"},
+        )
+        ids.append(r.json()["id"])
+
+    release = threading.Event()
+
+    async def slow_run_scan(db, scan, tgt):
+        scan.status = "running"
+        db.commit()
+        while not release.is_set():
+            await asyncio.sleep(0.05)
+        scan.status = "completed"
+        db.commit()
+
+    monkeypatch.setattr(scans_api, "run_scan", slow_run_scan)
+
+    results: dict[str, int] = {}
+
+    def post(tid: int, key: str) -> None:
+        results[key] = client.post("/api/scans", json={"target_id": tid, "config": {}}).status_code
+
+    threads = [threading.Thread(target=post, args=(tid, f"t{tid}"), daemon=True) for tid in ids]
+    for t in threads:
+        t.start()
+    time.sleep(0.5)  # both should be inside their locks now
+    release.set()
+    for t in threads:
+        t.join(timeout=15)
+    assert results == {f"t{tid}": 201 for tid in ids}
+
+
+def test_lock_released_after_run_scan_exception(
+    client: TestClient, target: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected scan failure must not wedge the target lock."""
+    import app.api.scans as scans_api
+
+    real_run_scan = scans_api.run_scan
+    calls = {"n": 0}
+
+    async def flaky(db, scan, tgt):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("simulated crash")
+        return await real_run_scan(db, scan, tgt)
+
+    monkeypatch.setattr(scans_api, "run_scan", flaky)
+
+    # TestClient re-raises server exceptions; the 500 path still releases the lock.
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        client.post("/api/scans", json={"target_id": target["id"], "config": {}})
+    r2 = client.post("/api/scans", json={"target_id": target["id"], "config": {}})
+    assert r2.status_code == 201, r2.text
+
+
+def test_timeout_preserves_partial_findings(
+    client: TestClient, target: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan that times out after producing findings keeps them (status=failed)."""
+    import asyncio
+
+    import app.api.scans as scans_api
+    from app.risk.engine import FindingDraft
+    from app.scanner import engine
+
+    monkeypatch.setattr(scans_api, "ALL_CHECK_IDS", ["fast_check", "slow_check"])
+
+    async def fast_check(ctx) -> list[FindingDraft]:
+        return [
+            FindingDraft(
+                title="partial finding", category="misconfiguration",
+                severity="low", confidence="informational", check_id="test.fast",
+            )
+        ]
+
+    async def slow_check(ctx) -> list[FindingDraft]:
+        await asyncio.sleep(30)
+        return []
+
+    monkeypatch.setitem(engine.CHECK_REGISTRY, "fast_check", fast_check)
+    monkeypatch.setitem(engine.CHECK_REGISTRY, "slow_check", slow_check)
+
+    r = client.post(
+        "/api/scans",
+        json={
+            "target_id": target["id"],
+            "config": {
+                "checks": ["fast_check", "slow_check"],
+                "scan_timeout_seconds": 0.3,
+            },
+        },
+    )
+    assert r.status_code == 201, r.text
+    scan = r.json()
+    assert scan["status"] == "failed"
+    assert "timed out" in scan["error"].lower()
+    assert scan["finding_count"] == 1

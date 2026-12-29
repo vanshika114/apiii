@@ -96,7 +96,7 @@ export function ScanDetail() {
       {otherScans.length > 0 && (
         <Card title="Compare with previous scan">
           <div className="flex flex-wrap items-center gap-2">
-            <select className="h-10 rounded-md border border-line bg-ink px-3 text-sm text-slate-200" value={compareId} onChange={(e) => setCompareId(e.target.value)}>
+            <select id="compare-baseline" className="h-10 rounded-md border border-line bg-ink px-3 text-sm text-slate-200" value={compareId} onChange={(e) => setCompareId(e.target.value)}>
               <option value="">Select baseline scan…</option>
               {otherScans.map((s) => <option key={s.id} value={s.id}>#{s.id} — {new Date(s.created_at).toLocaleString()}</option>)}
             </select>

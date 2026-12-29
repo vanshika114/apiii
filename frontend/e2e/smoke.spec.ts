@@ -92,8 +92,8 @@ test("run second scan and compare", async ({ page }) => {
   await page.waitForURL(/\/scans\/\d+/, { timeout: 120_000 });
   await expect(page.getByText("completed")).toBeVisible();
 
-  // Compare current scan against the earlier one.
-  const baseline = page.locator("select").first();
+  // Compare current scan against the earlier one (stable id, not DOM order).
+  const baseline = page.locator("#compare-baseline");
   const options = await baseline.locator("option").allTextContents();
   const other = options.find((o) => o.startsWith("#"));
   expect(other).toBeTruthy();

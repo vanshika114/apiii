@@ -111,3 +111,24 @@ NOT VERIFIED = exists but untested; BLOCKED = cannot be implemented.
 - "PARTIAL" items are documented scope decisions or environment limits, not
   hidden gaps. None are Critical/High acceptance criteria.
 - Earlier Phase-1 prompt requirements are all subsumed and verified above.
+
+## v0.3.1 remediation rows
+
+| Requirement | Source | Implementation | Verification | Status |
+|---|---|---|---|---|
+| DNS pinning applies to every request (no cache bypass) | ADVERSARIAL_REVIEW V1 | cache removed; per-request validate+pin; multi-IP fallback | test_every_request_to_same_host_is_pinned + 4 more | PASS |
+| Host header preserved on all pinned requests | ADVERSARIAL_REVIEW V1 | pin_request_candidates Host header | test_host_header_preserved_on_every_pinned_request | PASS |
+| TLS verification not weakened | ADVERSARIAL_REVIEW V1 | HTTPS never IP-pinned; hostname preserved | test_https_requests_validated_but_not_pinned | PASS |
+| Lab targets cannot bypass hostname validation | ADVERSARIAL_REVIEW V2 | allow_local resolves + requires all-loopback answers | 8 lab-validation tests | PASS |
+| spec_url fetch applies same validation | ADVERSARIAL_REVIEW V2 | PinnedSyncTransport + validate_scan_url | 4 spec_url API tests | PASS |
+| Fail closed on resolution errors | ADVERSARIAL_REVIEW V2 | resolve_host_ips raises TargetValidationError | test_lab_fails_closed_on_resolution_error | PASS |
+| Authorization flags documented as assertions | ADVERSARIAL_REVIEW V3/P2 | SECURITY.md + README clarification | docs | PASS |
+| Invalid port/credentials handled safely | ADVERSARIAL_REVIEW W3 | ConnectError in _candidates | test_transport_rejects_invalid_port_and_credentials | PASS |
+| Multi-IP safe fallback | ADVERSARIAL_REVIEW W4 | ordered candidates + retry on connect errors | test_pinning_falls_back_across_multiple_ips | PASS |
+| No mutation of discovery endpoint rows | ADVERSARIAL_REVIEW W2 | path-adjusted SimpleNamespace copies + lookup map | engine code + workflow tests | PASS |
+| Single-process assumptions documented | ADVERSARIAL_REVIEW W5 | PROJECT_CONTEXT/SECURITY notes | docs | PASS |
+| BOLA requires symmetric object evidence | ADVERSARIAL_REVIEW W6 | both responses must be dicts | test_bola_no_finding_for_asymmetric_payload_shapes | PASS |
+| Stable e2e compare selector | ADVERSARIAL_REVIEW W7 | #compare-baseline id | Playwright 5/5 | PASS |
+| Different-target scan concurrency | review negative tests | per-target locks | test_scans_on_different_targets_run_concurrently | PASS |
+| Lock release after scan exception | review negative tests | async with lock | test_lock_released_after_run_scan_exception | PASS |
+| Timeout preserves partial findings | review negative tests | deadline + persist before status | test_timeout_preserves_partial_findings | PASS |

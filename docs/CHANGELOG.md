@@ -64,3 +64,73 @@ harden existing security boundaries.
 - Live lab scan (dynamic): BOLA reported as `potential` on
   `/lab/v1/users/{user_id}` only; `/lab/v2` produced no inappropriate
   confirmed findings.
+
+## v0.3.1 - Adversarial Findings Remediation (2026-12-29)
+
+Driven by `docs/ADVERSARIAL_REVIEW_V0.3.0.md` (V1, V2 confirmed; W1-W7 addressed).
+
+### Fixed vulnerabilities
+
+- **V1 (High): DNS-pinning cache bypass.** `_PinnedTransportBase` kept a
+  per-host validation cache that returned early *before* pinning, so only the
+  first request per host was IP-pinned; requests 2..N re-resolved DNS
+  (rebinding TOCTOU). The cache is removed entirely: every request is now
+  validated and pinned independently. Multiple resolved IPs produce ordered
+  pinning candidates with safe fallback on connect-level failures only.
+  HTTPS remains unpinned by design (TLS SNI/cert verification preserved);
+  it is validated per request.
+- **V2 (Medium): lab hostname validation bypass.** `validate_scan_url` with
+  `allow_local=True` returned early for any hostname without resolving.
+  Lab/local targets now resolve hostnames and require EVERY answer to be
+  loopback; RFC1918, link-local, metadata, public, and mixed answers are
+  rejected; resolution failures fail closed. Applies equally to scan
+  targets and `spec_url` fetches.
+
+### Additional fixes
+
+- Invalid port (`parsed.port` ValueError) and embedded credentials now raise
+  `httpx.ConnectError` instead of uncaught exceptions.
+- Assessment scans no longer mutate discovery-scan `Endpoint` rows; checks
+  receive path-adjusted copies and findings link back via an explicit map.
+- BOLA requires BOTH account responses to be JSON objects (no asymmetric
+  payload shapes).
+- Playwright compare test uses stable `#compare-baseline` selector instead
+  of DOM-order-dependent `select.first()`.
+
+### Authorization/deployment documentation (P2)
+
+SECURITY.md and README now state explicitly: `authorized_external` and
+`target_type="lab"` are caller assertions, not identity verification; the
+API has no authentication; localhost-only deployment is the recommended
+operating mode.
+
+### Regression tests added (23)
+
+- Pinning: every-request-pinned, Host header on every request, multi-IP
+  fallback, HTTPS unpinned-but-validated, invalid port/credentials.
+- Lab validation: loopback literals, RFC1918/public/intranet/metadata
+  hostnames, mixed answers, resolution failure, external public hostname.
+- spec_url: private IP, private-resolving hostname, lab arbitrary hostname
+  rejection, lab loopback spec fetch allowed.
+- Lifecycle: different-target concurrency, lock release after exception,
+  timeout preserving partial findings.
+- BOLA: asymmetric payload shapes, >2 accounts.
+
+Old-implementation evidence: V1 reproduced (2nd request unpinned) and V2
+reproduced (`intranet.corp`/`metadata.google.internal`/`nas.local` allowed)
+before the fix; the new tests assert the opposite behavior.
+
+### Test results
+
+- Backend pytest: **104 passed** (was 81).
+- Frontend vitest: 4 passed; production build clean.
+- Playwright e2e: 5/5 passed against live backend + lab.
+- Live dynamic scan: 0 confirmed findings on `/lab/v2`; BOLA `potential`
+  on `/lab/v1/users/{user_id}` only.
+
+### Remaining limitations
+
+- HTTPS DNS-rebinding window remains (validated per request, not pinned).
+- Single-process assumptions for locks/recovery (documented).
+- BOLA remains heuristic (`potential` only).
+- No app-level authentication; honor-system authorization flags.

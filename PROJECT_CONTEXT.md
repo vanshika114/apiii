@@ -49,7 +49,10 @@ Config via `backend/.env` (see `.env.example`): `DATABASE_URL`,
 
 ## State
 
-- Backend tests: 81 passing. Frontend: 4 vitest + 5 Playwright e2e passing,
+- v0.3.1: adversarial-review remediation — per-request DNS pinning (no
+  host cache), lab targets restricted to loopback-resolving destinations,
+  spec_url validation hardened, endpoint-mutation side effect removed.
+- Backend tests: 104 passing. Frontend: 4 vitest + 5 Playwright e2e passing,
   production build clean.
 - v0.3.0 hardening: SSRF pinned transports + path-injection fixes,
   `trust_env=False`, BOLA potential-only, per-target scan lock (409),

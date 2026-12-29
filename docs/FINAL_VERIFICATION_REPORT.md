@@ -2,10 +2,10 @@
 
 Date: 2026-12-29 · Version: 0.2.0
 
-## Requirement totals (see REQUIREMENT_AUDIT.md; updated for v0.3.0)
+## Requirement totals (see REQUIREMENT_AUDIT.md; updated for v0.3.1)
 
-- Total requirements identified: **96**
-- PASS: **89**
+- Total requirements identified: **112**
+- PASS: **105**
 - PARTIAL: **7**
 - FAIL: **0**
 - NOT VERIFIED: **0**
@@ -32,7 +32,7 @@ HTTPS DNS-rebinding residual (documented limitation).
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend unit + integration | `backend\.venv\Scripts\python.exe -m pytest -q` | **81 passed** |
+| Backend unit + integration | `backend\.venv\Scripts\python.exe -m pytest -q` | **104 passed** |
 | Frontend unit | `npm test` (vitest) | **4 passed** |
 | Frontend build | `npm run build` (tsc -b && vite build) | **clean** |
 | Frontend e2e | `npx playwright test` (system Chrome) | **5 passed** |
@@ -98,3 +98,23 @@ HTTPS DNS-rebinding residual (documented limitation).
 
 None — both the Phase-1 prompt and the full-platform prompt were present in
 context and all recoverable requirements are traced in the audit matrix.
+
+## v0.3.1 Adversarial remediation verification
+
+| Finding | Fix | Regression evidence |
+|---|---|---|
+| V1 pinning cache bypass | cache removed; every request validated+pinned; multi-IP fallback | test_every_request_to_same_host_is_pinned (requests 1-3 all pinned), Host-header, fallback, HTTPS tests |
+| V2 lab hostname bypass | allow_local requires all-loopback DNS answers | 8 validation tests + 4 spec_url API tests |
+| V3 honor-system authz | documented as caller assertions in SECURITY.md | docs |
+| W2 endpoint mutation | copies + lookup map | workflow tests pass; no ORM writes |
+| W3 port/credentials | ConnectError | transport test |
+| W4 single-IP pinning | ordered candidates + connect-error fallback | fallback test |
+| W6 BOLA asymmetry | both responses must be dicts | asymmetric-shape test |
+| W7 e2e DOM order | #compare-baseline | Playwright 5/5 |
+
+Old-code demonstration: V1 (2nd request unpinned) and V2 (intranet/metadata
+hostnames allowed) were reproduced against the v0.3.0 implementation before
+patching; the new tests assert the fixed behavior and pass.
+
+Test totals at v0.3.1: backend 104 passed, vitest 4 passed, Playwright 5/5,
+production build clean, live lab scan clean on /lab/v2.

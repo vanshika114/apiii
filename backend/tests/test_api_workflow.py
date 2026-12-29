@@ -168,3 +168,62 @@ def test_finding_status_update(client: TestClient, lab_target: dict) -> None:
     r = client.patch(f"/api/findings/{fid}", json={"status": "false_positive"})
     assert r.status_code == 200
     assert r.json()["status"] == "false_positive"
+
+
+# --- v0.3.1: spec_url SSRF validation ---------------------------------------
+
+
+def test_spec_url_rejects_private_ip_for_external_target(client: TestClient) -> None:
+    r = client.post(
+        "/api/targets",
+        json={"name": "ext", "base_url": "http://93.184.216.34", "target_type": "external"},
+    )
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    r2 = client.post(f"/api/targets/{tid}/specs", json={"spec_url": "http://192.168.1.5/spec.json"})
+    assert r2.status_code == 400
+    assert "rejected" in r2.json()["detail"]
+
+
+def test_spec_url_rejects_hostname_resolving_private(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ipaddress
+
+    from app.security import ssrf
+
+    monkeypatch.setattr(
+        ssrf, "resolve_host_ips",
+        lambda host: [ipaddress.ip_address("10.9.9.9")],
+    )
+    r = client.post(
+        "/api/targets",
+        json={"name": "ext2", "base_url": "http://93.184.216.34", "target_type": "external"},
+    )
+    tid = r.json()["id"]
+    r2 = client.post(f"/api/targets/{tid}/specs", json={"spec_url": "http://internal.corp/spec.json"})
+    assert r2.status_code == 400
+
+
+def test_spec_url_lab_rejects_arbitrary_hostname(client: TestClient, lab_target: dict) -> None:
+    """V2 regression: a lab target must not fetch specs from internal hostnames."""
+    r = client.post(
+        f"/api/targets/{lab_target['id']}/specs",
+        json={"spec_url": "http://intranet.corp/spec.json"},
+    )
+    assert r.status_code == 400
+
+
+def test_spec_url_lab_allows_loopback_spec(client: TestClient, lab_server: str) -> None:
+    """Lab targets may still fetch specs from loopback (the lab itself)."""
+    r = client.post(
+        "/api/targets",
+        json={"name": "lab2", "base_url": "http://127.0.0.1:1", "target_type": "lab"},
+    )
+    tid = r.json()["id"]
+    r2 = client.post(
+        f"/api/targets/{tid}/specs",
+        json={"spec_url": f"{lab_server}/openapi.json"},
+    )
+    assert r2.status_code == 201, r2.text
+    assert r2.json()["endpoints_discovered"] > 0

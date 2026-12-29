@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -101,10 +102,6 @@ def load_scan_endpoints(session: Session, target_id: int) -> tuple[Scan | None, 
     return scan, endpoints
 
 
-def _endpoint_lookup(endpoints: list[Endpoint]) -> dict[tuple[str, str], Endpoint]:
-    return {(e.method, e.path): e for e in endpoints}
-
-
 def _deduplicate(drafts: list[FindingDraft]) -> list[FindingDraft]:
     """Collapse duplicate fingerprints, keeping the highest-severity draft."""
     best: dict[str, FindingDraft] = {}
@@ -144,12 +141,34 @@ async def run_scan(session: Session, scan: Scan, target: Target) -> None:
             endpoints = list(session.scalars(select(Endpoint).where(Endpoint.scan_id == scan.id)))
 
         spec_info = dict(scan.spec_info or {})
-        # Path-only server base (e.g. /api) from the spec is prepended to paths.
+        # Path-only server base (e.g. /api) from the spec is prepended to
+        # paths for THIS scan only. Discovery endpoint rows are never mutated:
+        # checks receive lightweight copies with the adjusted path, and a
+        # separate lookup maps adjusted (method, path) back to the real row.
         spec_base = spec_info.get("base_path") or ""
-        if spec_base.startswith("/"):
+        scan_endpoints: list[Any] = endpoints
+        path_to_endpoint: dict[tuple[str, str], Endpoint] = {}
+        if spec_base.startswith("/") and spec_base != "/":
+            scan_endpoints = []
+            prefix = spec_base.rstrip("/")
             for ep in endpoints:
-                if not ep.path.startswith(spec_base):
-                    ep.path = spec_base.rstrip("/") + ep.path
+                if ep.path.startswith(spec_base):
+                    scan_endpoints.append(ep)
+                    path_to_endpoint[(ep.method, ep.path)] = ep
+                else:
+                    adjusted = prefix + ep.path
+                    copy_ep = SimpleNamespace(
+                        id=ep.id, scan_id=ep.scan_id, target_id=ep.target_id,
+                        method=ep.method, path=adjusted, operation_id=ep.operation_id,
+                        summary=ep.summary, description=ep.description,
+                        parameters=ep.parameters, request_body=ep.request_body,
+                        requires_auth=ep.requires_auth, security=ep.security,
+                        source=ep.source,
+                    )
+                    scan_endpoints.append(copy_ep)
+                    path_to_endpoint[(ep.method, adjusted)] = ep
+        else:
+            path_to_endpoint = {(e.method, e.path): e for e in endpoints}
 
         enabled = config.get("checks")
         check_ids = enabled if enabled else ALL_CHECK_IDS
@@ -191,7 +210,7 @@ async def run_scan(session: Session, scan: Scan, target: Target) -> None:
             ctx = ScanContext(
                 target=target,
                 scan=scan,
-                endpoints=endpoints,
+                endpoints=scan_endpoints,
                 spec_info=spec_info,
                 config=config,
                 client=client,
@@ -218,10 +237,9 @@ async def run_scan(session: Session, scan: Scan, target: Target) -> None:
                 logger.info("Check %s produced %d finding(s)", check.__name__, len(drafts))
 
         drafts = _deduplicate(ctx.findings)
-        lookup = _endpoint_lookup(endpoints)
 
         for d in drafts:
-            ep = lookup.get((d.endpoint_method or "", d.endpoint_path or ""))
+            ep = path_to_endpoint.get((d.endpoint_method or "", d.endpoint_path or ""))
             session.add(
                 Finding(
                     scan_id=scan.id,

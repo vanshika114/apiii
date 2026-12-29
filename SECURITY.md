@@ -46,3 +46,14 @@ Include reproduction steps, affected version, and potential impact.
 
 Never commit `.env` files, tokens, or credentials. `.env.example` documents
 required variables; real values stay local.
+
+## v0.3.1 authorization model clarification
+
+- `authorized_external=true` in a scan config is a **caller assertion**, not
+  identity verification. It records intent; it does not prove permission.
+- `target_type="lab"` is **not** an authentication mechanism. It only relaxes
+  destination validation to loopback addresses — it does not grant access to
+  anything else, and it must not be used to point at systems you do not own.
+- The Sentinel API itself has **no authentication**. Do not expose it beyond
+  localhost or a trusted network without adding application-level auth.
+- Recommended operating mode: backend + lab + frontend on localhost only.

@@ -315,3 +315,42 @@ def test_bola_shared_object_documented_as_potential() -> None:
     assert len(findings) == 1
     assert findings[0].confidence == "potential"
     assert findings[0].evidence["identical_bodies"] is True
+
+
+def test_bola_no_finding_for_asymmetric_payload_shapes() -> None:
+    """One account gets an object, the other a list -> not object evidence."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        auth = request.headers.get("authorization", "")
+        if "tok-a" in auth:
+            return httpx.Response(200, json={"id": 1, "owner": "a"})
+        return httpx.Response(200, json=[{"id": 1}])
+
+    async def go():
+        ctx = _mock_ctx(handler)
+        async with ctx.client:
+            return await http_checks.check_bola(ctx)
+
+    assert _run_with_client(go) == []
+
+
+def test_bola_uses_first_two_accounts_only() -> None:
+    """With 3+ accounts, detection still uses the first two user tokens."""
+    config = {
+        "dynamic_testing": True,
+        "test_accounts": {"user_a": "tok-a", "user_b": "tok-b", "user_c": "tok-c"},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": 1, "shared": True})
+
+    async def go():
+        import httpx
+        from helpers import make_ctx
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://t.test")
+        ctx = make_ctx(client, base_url="http://t.test", endpoints=[BOLA_ENDPOINT], config=config)
+        async with client:
+            return await http_checks.check_bola(ctx)
+
+    findings = _run_with_client(go)
+    assert len(findings) == 1
+    assert findings[0].confidence == "potential"

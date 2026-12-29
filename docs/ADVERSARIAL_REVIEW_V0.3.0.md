@@ -236,3 +236,16 @@ verify counts are *visible* but not their *values*; consider asserting
 No application code was modified during this review. V1 and V2 are
 confirmed by executed reproduction; fixes are recommended but **not yet
 implemented** â€” awaiting approval.
+
+## Remediation status (v0.3.1)
+
+- **V1 — FIXED.** Host cache removed; every request validated and pinned;
+  multi-IP fallback added. Regression tests prove requests 1..N stay pinned.
+- **V2 — FIXED.** Lab targets resolve hostnames and require all-loopback
+  answers; spec_url fetches share the same validation.
+- **V3 — DOCUMENTED.** SECURITY.md/README state flags are assertions, not
+  authorization; localhost-only deployment recommended.
+- **W1** — unchanged (documented HTTPS limitation).
+- **W2 — FIXED** (no ORM mutation). **W3 — FIXED.** **W4 — FIXED** (fallback).
+- **W5** — documented single-process assumption. **W6 — FIXED.** **W7 — FIXED.**
+- All 8 missing negative tests added (23 new backend tests total).

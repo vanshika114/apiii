@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "API Sentinel"
-    app_version: str = "0.3.0"
+    app_version: str = "0.3.1"
     environment: str = "development"
     database_url: str = "sqlite:///./api_sentinel.db"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
