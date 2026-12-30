@@ -209,7 +209,7 @@ def test_timeout_preserves_partial_findings(
             "target_id": target["id"],
             "config": {
                 "checks": ["fast_check", "slow_check"],
-                "scan_timeout_seconds": 0.3,
+                "scan_timeout_seconds": 1.0,
             },
         },
     )

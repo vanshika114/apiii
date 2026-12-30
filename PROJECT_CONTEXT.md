@@ -1,9 +1,10 @@
-# Project Context
+﻿# Project Context
 
 ## What this is
 
-API Sentinel — Automated API Security Assessment & Risk Intelligence
-Platform. Phase: v0.3.0 security-hardened release (post SECOND_STAGE_REVIEW).
+API Sentinel â€” Automated API Security Assessment & Risk Intelligence
+Platform. Phase: v0.4.0 advanced detection (evidence-backed BOLA, categorized
+injection, auth-aware probing, credential redaction).
 
 ## Stack
 
@@ -32,15 +33,15 @@ Config via `backend/.env` (see `.env.example`): `DATABASE_URL`,
 ## Key workflows
 
 1. Register target (type `lab` allows localhost).
-2. Import OpenAPI spec (paste/upload/URL) → discovery scan + endpoints.
-3. New scan → optional dynamic testing + test account tokens; external
+2. Import OpenAPI spec (paste/upload/URL) â†’ discovery scan + endpoints.
+3. New scan â†’ optional dynamic testing + test account tokens; external
    targets require the authorization checkbox.
 4. Review findings (severity/confidence/status), compare scans, export
    JSON/HTML/PDF reports.
 
 ## Conventions to preserve
 
-- Findings must carry evidence; confidence ≠ status.
+- Findings must carry evidence; confidence â‰  status.
 - Checks live in `app/scanner/checks/` and return `FindingDraft`s.
 - The lab stays isolated from scanner code; never merge them.
 - Dashboard shows only real backend data.
@@ -49,11 +50,17 @@ Config via `backend/.env` (see `.env.example`): `DATABASE_URL`,
 
 ## State
 
-- v0.3.1: adversarial-review remediation — per-request DNS pinning (no
+- v0.4.0: BOLA resolves caller identity via `/me`-style probes; CONFIRMED
+  only on observed owner-identity mismatch. Injection split into
+  `injection_checks.py` (sqli_error/sqli_boolean/cmdi/traversal/ssti;
+  SSTI confirmed on double evaluation). `ScanContext.redact()` strips
+  credentials from evidence. Lab gained `/me`, `/ping`, `/files`, `/render`.
+- Backend tests: 146 passing. Frontend: 4 vitest + 5 Playwright e2e passing,
+  production build clean.
+- v0.3.1: adversarial-review remediation â€” per-request DNS pinning (no
   host cache), lab targets restricted to loopback-resolving destinations,
   spec_url validation hardened, endpoint-mutation side effect removed.
-- Backend tests: 104 passing. Frontend: 4 vitest + 5 Playwright e2e passing,
-  production build clean.
+- v0.3.1 backend tests were 104; v0.4.0 suite is 146.
 - v0.3.0 hardening: SSRF pinned transports + path-injection fixes,
   `trust_env=False`, BOLA potential-only, per-target scan lock (409),
   whole-scan timeout, restart recovery.

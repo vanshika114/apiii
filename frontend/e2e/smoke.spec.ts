@@ -93,7 +93,10 @@ test("run second scan and compare", async ({ page }) => {
   await expect(page.getByText("completed")).toBeVisible();
 
   // Compare current scan against the earlier one (stable id, not DOM order).
+  // The baseline <select> only renders after the scans list finishes loading.
   const baseline = page.locator("#compare-baseline");
+  await expect(baseline).toBeVisible({ timeout: 15_000 });
+  await expect(baseline.locator("option")).not.toHaveCount(1, { timeout: 15_000 });
   const options = await baseline.locator("option").allTextContents();
   const other = options.find((o) => o.startsWith("#"));
   expect(other).toBeTruthy();

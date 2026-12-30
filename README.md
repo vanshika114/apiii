@@ -12,8 +12,10 @@ and remediation guidance, compare scans, and export reports.
 - **API Discovery** — OpenAPI 3.x / Swagger JSON & YAML import; extracts
   endpoints, methods, parameters, request bodies, and auth requirements.
 - **Security Scanner** — modular checks for authentication, authorization
-  (BOLA/BFLA), mass assignment, injection indicators, security headers,
-  HTTPS, CORS, rate limiting, inventory, and misconfiguration.
+  (evidence-backed BOLA with caller-identity resolution, BFLA), mass
+  assignment, categorized injection testing (SQLi error/boolean, command
+  injection, path traversal, SSTI), security headers, HTTPS, CORS, rate
+  limiting, inventory, and misconfiguration. See `docs/SCANNERS.md`.
 - **Vulnerable API Lab** — isolated local test API (`/lab/v1` vulnerable,
   `/lab/v2` secure counterparts) with synthetic data.
 - **Risk Intelligence** — severity/confidence model, OWASP API Top 10 mapping,

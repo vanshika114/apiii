@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
+
+from app.security.redaction import redact_scan_config
 
 
 class ScanConfigIn(BaseModel):
@@ -18,8 +20,10 @@ class ScanConfigIn(BaseModel):
     checks: list[str] | None = None  # None = all implemented checks
     dynamic_testing: bool = False
     authorized_external: bool = False
-    # Map of account label -> bearer token, e.g. {"user_a": "...", "admin": "..."}.
-    test_accounts: dict[str, str] = Field(default_factory=dict)
+    # Map of account label -> bearer token, or {token, identity} object.
+    # ``identity`` is an optional caller-supplied hint used only as evidence;
+    # it is never treated as verified.
+    test_accounts: dict[str, Any] = Field(default_factory=dict)
     # Optional credentials applied to all requests.
     auth_token: str | None = None
     auth_header: str = "Authorization"
@@ -87,6 +91,12 @@ class ScanOut(BaseModel):
     finding_count: int = 0
 
     model_config = {"from_attributes": True}
+
+    @field_serializer("config")
+    def _serialize_config(self, value: dict[str, Any]) -> dict[str, Any]:
+        # Tokens/API keys are needed at scan runtime but must never be
+        # returned by the API.
+        return redact_scan_config(value)
 
 
 class FindingStatusUpdate(BaseModel):

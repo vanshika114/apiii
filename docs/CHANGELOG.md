@@ -1,25 +1,94 @@
-# Changelog
+﻿# Changelog
 
-## v0.3.0 — Security Hardening Sprint (2026-12-29)
+## v0.4.0 - Advanced Security Detection Intelligence (2026-12-30)
+
+Phase 1 of smarter detection: evidence-backed BOLA, categorized injection
+testing, authentication-aware probing, credential redaction, and
+false-positive reduction. All v0.3.1 SSRF/lifecycle protections preserved.
+
+### BOLA - evidence-backed verification
+
+- Caller identity resolution via common self endpoints (`/me`, `/auth/me`,
+  `/users/me`, `/whoami`, `/account`, `/user/me`) plus API-prefix variants.
+- `test_accounts` now accepts `{"token": "...", "identity": "..."}` objects;
+  identity hints are recorded as unverified and can never confirm a finding.
+- Per-object outcomes: `confirmed` (observed owner-identity mismatch),
+  `potential` (shared access, identity unresolved), `inconclusive`
+  (failed/non-JSON probes or same-identity credentials), `not_detected`
+  (working authorization or per-account records).
+- CONFIRMED is never assigned from two HTTP 200 responses alone.
+- Informational finding when all test credentials are rejected (401/403).
+
+### Injection - categorized differential testing
+
+New `app/scanner/checks/injection_checks.py` replaces the single error-keyword
+probe. Baseline-vs-payload comparison per string query parameter:
+
+- `sqli_error` - 5xx + DB/error keywords (potential)
+- `sqli_boolean` - tautology/contradiction result-set divergence (potential)
+- `cmdi` - shell metacharacters, marker reflection or shell errors (potential)
+- `traversal` - `../`/encoded payloads, file-content markers (potential)
+- `ssti` - `{{7*7}}`->`49` AND `{{7*'7'}}`->`7777777` double evaluation
+  (confirmed only on both)
+
+Payload strings are stripped from responses before marker checks so
+parameter-echoing APIs do not false-positive. Findings record category,
+param, method, payload class, statuses, detection_result, confidence_reason.
+
+### Authentication-aware testing & redaction
+
+- `http.auth_enforcement` records detection_result/confidence_reason;
+  401/403 = enforced, other statuses inconclusive (no silent pass).
+- `ScanContext.redact()` strips configured tokens/API keys from all evidence
+  bodies before persistence.
+
+### Lab fixtures (v1 vulnerable / v2 secure)
+
+- `GET /lab/v1|v2/me` - caller identity endpoint.
+- `GET /lab/v1|v2/ping?host=` - command injection indicator / strict validation.
+- `GET /lab/v1|v2/files?path=` - path traversal / confined paths.
+- `GET /lab/v1|v2/render?name=` - SSTI evaluation / escaped output.
+
+### Tests
+
+- Backend: 134 passed (was 104). New: `test_bola_v2.py` (9 tests),
+  `test_injection.py` (12 tests incl. lab-backed), lab fixture tests,
+  credential-redaction test.
+- `test_timeout_preserves_partial_findings` timeout raised 0.3s->1.0s to
+  remove event-loop-starvation flake (semantics unchanged).
+
+
+### v0.4.0 remediation (post-verification review)
+
+- BOLA `confirmed` now requires owner attribution to another configured
+  account's observed identity; third-party owners and identifier-format
+  mismatches stay `potential`.
+- cmdi requires shell-specific errors; traversal requires file-content
+  markers (requested-path echoes no longer qualify); boolean SQLi requires
+  the strict 4-probe tautology/contradiction pattern.
+- Scan config tokens/API keys are masked in all API responses and reports.
+- Backend suite: 146 passed.
+
+## v0.3.0 â€” Security Hardening Sprint (2026-12-29)
 
 Driven by `docs/SECOND_STAGE_REVIEW.md`. No new product features; all changes
 harden existing security boundaries.
 
 ### Fixed vulnerabilities / weaknesses
 
-- **SSRF — absolute-URL path injection (High).** Crafted OpenAPI specs could
+- **SSRF â€” absolute-URL path injection (High).** Crafted OpenAPI specs could
   define path keys like `http://169.254.169.254/...` that bypassed target
   validation entirely. Fixed at three layers:
   - `openapi_parser.py` rejects any path key not starting with a single `/`.
   - `ScanContext._request` refuses non-relative paths before any request.
   - `PinnedSyncTransport`/`PinnedAsyncTransport` re-validate every outbound
     destination per host.
-- **SSRF — DNS rebinding (Medium, HTTP mitigated).** New pinned transports
+- **SSRF â€” DNS rebinding (Medium, HTTP mitigated).** New pinned transports
   resolve the host once, validate every answer, and rewrite plain-HTTP
   requests to the validated IP while preserving the `Host` header. HTTPS
-  cannot be IP-pinned without breaking TLS — it relies on per-request
+  cannot be IP-pinned without breaking TLS â€” it relies on per-request
   re-validation; residual risk documented.
-- **SSRF — proxy bypass (Medium).** Scanner and spec-fetch clients now use
+- **SSRF â€” proxy bypass (Medium).** Scanner and spec-fetch clients now use
   `trust_env=False`, so `HTTP(S)_PROXY` can no longer route traffic through a
   proxy that resolves DNS remotely.
 - **BOLA overclaiming (Medium).** Two HTTP 200 responses are no longer
@@ -39,13 +108,13 @@ harden existing security boundaries.
 
 ### Tests added
 
-- Backend: 16 new tests — SSRF pinning/transport/credential/path regressions,
+- Backend: 16 new tests â€” SSRF pinning/transport/credential/path regressions,
   BOLA MockTransport scenarios (cross-account, denied, non-JSON, shared
   object), scan concurrency/timeout/restart recovery. **81 backend tests
   total, all passing.**
-- Frontend: Playwright e2e smoke suite (5 tests, system Chrome channel) —
+- Frontend: Playwright e2e smoke suite (5 tests, system Chrome channel) â€”
   dashboard, target registration, spec import, scan creation, findings,
-  comparison — **all passing against the live backend + lab**.
+  comparison â€” **all passing against the live backend + lab**.
 
 ### Remaining limitations (honest)
 

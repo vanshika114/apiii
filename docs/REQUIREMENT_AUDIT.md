@@ -132,3 +132,29 @@ NOT VERIFIED = exists but untested; BLOCKED = cannot be implemented.
 | Different-target scan concurrency | review negative tests | per-target locks | test_scans_on_different_targets_run_concurrently | PASS |
 | Lock release after scan exception | review negative tests | async with lock | test_lock_released_after_run_scan_exception | PASS |
 | Timeout preserves partial findings | review negative tests | deadline + persist before status | test_timeout_preserves_partial_findings | PASS |
+
+## v0.4.0 detection-intelligence rows
+
+| Requirement | Source | Implementation | Verification | Status |
+|---|---|---|---|---|
+| Two 200s never prove BOLA | v0.4.0 spec | owner-identity mismatch required for confirmed | test_bola_v2 suite | PASS |
+| Authenticated vs unverified identities distinguished | v0.4.0 spec | observed (/me) vs config-hint identities; hints cannot confirm | test_bola_config_hint_alone_stays_potential | PASS |
+| Configured test accounts with identities | v0.4.0 spec | test_accounts accepts {token, identity} | schema + context tests | PASS |
+| Cross-account access comparison | v0.4.0 spec | per-object outcomes across 2 accounts x 3 ids | test_bola_v2 suite | PASS |
+| CONFIRMED/POTENTIAL/INCONCLUSIVE/NOT_DETECTED classes | v0.4.0 spec | detection_result per object test | evidence in findings | PASS |
+| Missing/invalid credentials handled safely | v0.4.0 spec | rejected -> informational finding; inconclusive otherwise | test_bola_rejected_credentials_informational | PASS |
+| SQLi detection (error + boolean) | v0.4.0 spec | sqli_error, sqli_boolean categories | test_injection.py | PASS |
+| Command injection indicators | v0.4.0 spec | cmdi category, non-destructive echo probes | test_cmdi_* + lab | PASS |
+| Path traversal detection | v0.4.0 spec | traversal category, content markers | test_traversal_* + lab | PASS |
+| SSTI where safely testable | v0.4.0 spec | double-evaluation -> confirmed; single -> potential | test_ssti_* + lab | PASS |
+| Non-destructive, budget-respecting probes | v0.4.0 spec | payload strip, budget_ok, no writes | code + tests | PASS |
+| Per-finding test metadata recorded | v0.4.0 spec | category/param/method/evidence/confidence/reason | test_finding_records_required_metadata | PASS |
+| Auth scheme identification from spec | v0.4.0 spec | existing requires_auth/securitySchemes parsing | spec_checks + auth_enforcement | PASS |
+| Bearer + API-key credential support | v0.4.0 spec | auth_header config + test_accounts | existing + redaction | PASS |
+| 401/403 not treated as proof of security | v0.4.0 spec | enforced vs inconclusive classification | check_auth_enforcement | PASS |
+| Credentials never in logs/findings/reports | v0.4.0 spec | ScanContext.redact on evidence bodies | test_credentials_redacted_from_evidence | PASS |
+| Evidence-based classification + dedup preserved | v0.4.0 spec | fingerprint unchanged; detection_result added | compare_scans tests | PASS |
+| Severity not upgraded by confidence | v0.4.0 spec | per-check severity unchanged | risk engine tests | PASS |
+| Reports distinguish confidence levels | v0.4.0 spec | existing confidence field + detection_result evidence | report tests | PASS |
+| v0.3.1 SSRF/lifecycle protections preserved | v0.4.0 constraint | no changes to ssrf.py/lifecycle | full suite 133 passed | PASS |
+| Lab secure counterparts stay clean | v0.4.0 spec | v2 fixtures parameterized/escaped | test_lab_v2_injection_fixtures_clean + live scan | PASS |

@@ -16,12 +16,6 @@ from app.models import Endpoint
 from app.risk.engine import OWASP, FindingDraft
 from app.scanner.context import ScanContext, auth_headers
 
-ERROR_KEYWORDS = re.compile(
-    r"(sql|syntax error|operationalerror|traceback|exception|stack trace|"
-    r"internal server error|odbc|jdbc|psycopg|sqlite|mysql|postgres)",
-    re.I,
-)
-
 _SECURITY_HEADERS = {
     "x-content-type-options": "X-Content-Type-Options",
     "content-security-policy": "Content-Security-Policy",
@@ -102,7 +96,7 @@ async def check_security_headers(ctx: ScanContext) -> list[FindingDraft]:
                 ),
                 impact="Increased exposure to clickjacking, MIME-sniffing, and XSS.",
                 remediation="Set X-Content-Type-Options, a Content-Security-Policy, and X-Frame-Options (or frame-ancestors).",
-                evidence={"missing": missing, "observed": {k: headers.get(k) for k in _SECURITY_HEADERS}},
+                evidence={"missing": missing, "observed": {k: ctx.redact(headers.get(k) or "") for k in _SECURITY_HEADERS}},
             )
         )
 
@@ -135,7 +129,7 @@ async def check_security_headers(ctx: ScanContext) -> list[FindingDraft]:
                 explanation=f"Response headers reveal implementation details: {', '.join(leaky)}.",
                 impact="Aids attacker reconnaissance of platform versions.",
                 remediation="Suppress or genericize Server/X-Powered-By headers.",
-                evidence={"headers": {h: headers[h] for h in leaky}},
+                evidence={"headers": {h: ctx.redact(headers[h]) for h in leaky}},
             )
         )
     return findings
@@ -296,8 +290,113 @@ def _account_groups(ctx: ScanContext) -> tuple[list[str], list[str], list[str]]:
     return list(accounts.values()), users, admins
 
 
+def _user_account_pairs(ctx: ScanContext) -> list[tuple[str, str]]:
+    """(label, token) pairs for non-admin configured accounts."""
+    return [
+        (label, token)
+        for label, token in ctx.test_accounts.items()
+        if "admin" not in label.lower()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Identity resolution (best-effort, unverified)
+# ---------------------------------------------------------------------------
+
+IDENTITY_PROBE_PATHS = ["/me", "/auth/me", "/users/me", "/whoami", "/account", "/user/me"]
+
+
+def _identity_probe_paths(ctx: ScanContext) -> list[str]:
+    """Self-endpoint candidates: root paths plus API-prefix variants."""
+    paths = list(IDENTITY_PROBE_PATHS)
+    for prefix in _path_prefixes(ctx.endpoints)[:3]:
+        for suffix in ("/me", "/auth/me", "/whoami"):
+            candidate = f"{prefix}{suffix}"
+            if candidate not in paths:
+                paths.append(candidate)
+    return paths
+
+_IDENTITY_FIELDS = ("username", "email", "user_id", "owner_id", "account_id", "id", "name")
+_OWNER_FIELDS = ("username", "email", "owner", "owner_id", "user_id", "account_id")
+
+
+async def _probe_identity(ctx: ScanContext, token: str) -> dict[str, Any] | None:
+    """Best-effort caller-identity lookup via common self endpoints.
+
+    Returns ``{"identity": str, "source": path, "observed": True}`` or None.
+    The result is an *observed hint* reported by the target — never treated
+    as verified identity.
+    """
+    saw_auth_failure = False
+    saw_other = False
+    for path in _identity_probe_paths(ctx):
+        if not ctx.budget_ok():
+            return {"rejected": True} if saw_auth_failure and not saw_other else None
+        resp = await ctx.get(path, headers=auth_headers(ctx, token))
+        if resp is None:
+            continue
+        if resp.status_code in (401, 403):
+            saw_auth_failure = True
+            continue
+        if resp.status_code != 200:
+            saw_other = True
+            continue
+        saw_other = True
+        data = _safe_json(resp.text)
+        if not isinstance(data, dict):
+            continue
+        # Only username/email count as caller identity — bare numeric ids are
+        # ambiguous across tenants and cannot prove distinct principals.
+        ident = data.get("username") or data.get("email")
+        if ident is not None:
+            return {
+                "identity": str(ident),
+                "source": path,
+                "observed": True,
+                "fields": {f: data[f] for f in _IDENTITY_FIELDS if data.get(f) is not None},
+            }
+    if saw_auth_failure and not saw_other:
+        return {"rejected": True, "identity": None, "observed": False}
+    return None
+
+
+def _owner_identity(payload: Any) -> str | None:
+    """Extract an owner/user identifier from an object payload, if present."""
+    if not isinstance(payload, dict):
+        return None
+    for field in _OWNER_FIELDS:
+        value = payload.get(field)
+        if value is not None:
+            return str(value)
+    return None
+
+
+def _norm_ident(value: Any) -> str:
+    return str(value).strip().lower()
+
+
+def _identity_values(ident: dict[str, Any] | None) -> set[str]:
+    """All normalized identifiers a caller can be known by (username, email,
+    ids, name) — used so format differences (user_id vs username) never
+    produce a false ownership mismatch."""
+    if not ident:
+        return set()
+    values: set[str] = set()
+    if ident.get("identity"):
+        values.add(_norm_ident(ident["identity"]))
+    for v in (ident.get("fields") or {}).values():
+        if v is not None:
+            values.add(_norm_ident(v))
+    return values
+
+
 async def check_auth_enforcement(ctx: ScanContext) -> list[FindingDraft]:
-    """API2: spec says auth required — verify unauthenticated requests fail."""
+    """API2: spec says auth required — verify unauthenticated requests fail.
+
+    Only HTTP 200 is treated as a violation. 401/403 indicate enforcement;
+    other statuses (404/405/redirects) are inconclusive and produce no
+    finding rather than a false pass.
+    """
     if not ctx.dynamic:
         return []
     findings: list[FindingDraft] = []
@@ -322,7 +421,12 @@ async def check_auth_enforcement(ctx: ScanContext) -> list[FindingDraft]:
                     ),
                     impact="Unauthenticated access to a protected operation.",
                     remediation="Enforce authentication server-side; do not rely on spec or client behavior.",
-                    evidence={"status": 200, "body": _snippet(resp.text)},
+                    evidence={
+                        "detection_result": "confirmed",
+                        "confidence_reason": "spec-declared auth requirement bypassed with HTTP 200",
+                        "unauthenticated_status": 200,
+                        "body": _snippet(ctx.redact(resp.text)),
+                    },
                     endpoint_method=ep.method,
                     endpoint_path=ep.path,
                 )
@@ -331,86 +435,230 @@ async def check_auth_enforcement(ctx: ScanContext) -> list[FindingDraft]:
 
 
 async def check_bola(ctx: ScanContext) -> list[FindingDraft]:
-    """API1: two distinct accounts retrieving the same object.
+    """API1: evidence-backed object-level authorization testing.
 
-    Detection signal: two configured non-admin credentials both receive
-    HTTP 200 with a JSON object for the same ``{id}`` path.
+    For each object-bearing GET endpoint, up to two configured non-admin
+    accounts request the same object id. Caller identities are resolved
+    best-effort via common self endpoints (``/me`` etc.) or caller-supplied
+    ``identity`` hints — always recorded as *unverified*.
 
-    Confidence is ALWAYS ``potential`` — never ``confirmed``. Two successful
-    reads prove shared accessibility, not unauthorized access: the object
-    may legitimately be visible to both accounts (shared/org resources), the
-    tokens may map to the same principal, or spec-declared auth may be
-    inaccurate. The scanner cannot establish object-ownership semantics, so
-    it reports the indicator and leaves confirmation to the analyst reviewing
-    the recorded evidence.
+    Detection outcomes per object:
+      - ``confirmed``: the object's owner identifier differs from an
+        account's *observed* identity — unauthorized access demonstrated.
+      - ``potential``: both accounts read the object but identities could
+        not be established (shared resources and same-principal tokens are
+        indistinguishable).
+      - ``inconclusive``: probes failed, returned non-JSON, or mixed errors.
+      - ``not_detected``: authorization behaved correctly (403/404 mix).
+
+    CONFIRMED is never assigned from two HTTP 200 responses alone.
     """
     if not ctx.dynamic:
         return []
-    _, users, _ = _account_groups(ctx)
-    if len(users) < 2:
+    pairs = _user_account_pairs(ctx)
+    if len(pairs) < 2:
         return []
 
+    # Resolve caller identities once per scan (budget-limited).
+    identities: dict[str, dict[str, Any] | None] = {}
+    for label, token in pairs[:4]:
+        observed = await _probe_identity(ctx, token)
+        if observed is None and label in ctx.account_identities:
+            observed = {
+                "identity": ctx.account_identities[label],
+                "source": "config_hint",
+                "observed": False,
+            }
+        identities[label] = observed
+
     findings: list[FindingDraft] = []
+    inconclusive_notes: list[str] = []
     candidates = [
         ep for ep in ctx.endpoints
         if ep.method == "GET" and "{" in ep.path
     ][:_MAX_ENDPOINTS_PER_CHECK]
 
     for ep in candidates:
+        outcomes: list[dict[str, Any]] = []
+        best = "not_detected"
+        rank = {"not_detected": 0, "inconclusive": 1, "potential": 2, "confirmed": 3}
         for obj_id in ("1", "2", "3"):
             path = _fill_path(ep.path, {"user_id": obj_id, "id": obj_id})
             responses = []
-            for token in users[:2]:
+            for _label, token in pairs[:2]:
                 resp = await ctx.get(path, headers=auth_headers(ctx, token))
                 responses.append(resp)
             if any(r is None for r in responses):
-                break
-            if all(r.status_code == 200 for r in responses):
-                # Require BOTH responses to be JSON objects — asymmetric or
-                # non-object payloads are not meaningful object evidence.
+                outcome = {"object_id": obj_id, "result": "inconclusive", "reason": "request failed/budget exhausted"}
+            elif all(r.status_code in (401, 403) for r in responses):
+                outcome = {"object_id": obj_id, "result": "not_detected", "reason": "all accounts denied", "statuses": [r.status_code for r in responses]}
+            elif len({r.status_code for r in responses}) > 1:
+                outcome = {"object_id": obj_id, "result": "not_detected", "reason": "mixed access outcomes indicate working authorization", "statuses": [r.status_code for r in responses]}
+            elif all(r.status_code == 200 for r in responses):
                 payloads = [_safe_json(r.text) for r in responses]
                 if not all(isinstance(p, dict) for p in payloads):
-                    continue
-                identical = responses[0].text == responses[1].text
-                findings.append(
-                    FindingDraft(
-                        title="Possible BOLA: same object readable by two accounts",
-                        category="authorization",
-                        severity="high",
-                        confidence="potential",
-                        check_id="http.bola",
-                        owasp=OWASP["BOLA"],
-                        explanation=(
-                            f"{ep.method} {ep.path} returned 200 with a JSON "
-                            f"object for object id {obj_id} under two distinct "
-                            "test credentials. This shows shared object "
-                            "accessibility but does NOT prove unauthorized "
-                            "access — the resource may be legitimately shared. "
-                            "Verify ownership semantics using the evidence."
-                        ),
-                        impact=(
-                            "If object-level authorization is missing, this "
-                            "pattern exposes cross-account data (PII, orders, "
-                            "documents)."
-                        ),
-                        remediation=(
-                            "Enforce object-level authorization: verify on every "
-                            "request that the caller owns or may access the object."
-                        ),
-                        evidence={
-                            "object_id": obj_id,
-                            "statuses": [r.status_code for r in responses],
-                            "identical_bodies": identical,
-                            "note": "Two-account access demonstrated; the "
-                                    "authorization relationship between the "
-                                    "accounts and the object is unverified.",
-                            "body": _snippet(responses[0].text, 300),
-                        },
-                        endpoint_method=ep.method,
-                        endpoint_path=ep.path,
+                    outcome = {"object_id": obj_id, "result": "inconclusive", "reason": "non-object response bodies"}
+                else:
+                    owners = [_owner_identity(p) for p in payloads]
+                    distinct_owners = len({o for o in owners if o}) > 1
+                    # If both credentials resolve to the SAME identity they may
+                    # be the same principal — cross-account access is unproven.
+                    idents = [identities.get(label) for label, _t in pairs[:2]]
+                    same_identity = (
+                        all(i and i.get("identity") for i in idents)
+                        and idents[0]["identity"] == idents[1]["identity"]
                     )
+                    # Normalized identifier sets per account (all known fields,
+                    # not just the display identity) prevent format mismatches
+                    # such as user_id vs username from counting as mismatches.
+                    caller_values = {
+                        label: _identity_values(identities.get(label))
+                        for label, _t in pairs[:2]
+                    }
+                    mismatches = []
+                    for (label, _t), owner in zip(pairs[:2], owners):
+                        if not owner:
+                            continue
+                        owner_norm = _norm_ident(owner)
+                        own_values = caller_values.get(label, set())
+                        if owner_norm in own_values:
+                            continue  # caller's own record — no mismatch
+                        # Attribute the owner to another configured account.
+                        owner_account = next(
+                            (o for o, _t in pairs[:2]
+                             if o != label and owner_norm in caller_values.get(o, set())),
+                            None,
+                        )
+                        mismatches.append({
+                            "account": label,
+                            "caller": (identities.get(label) or {}).get("identity"),
+                            "owner": owner,
+                            "owner_account": owner_account,
+                            # Confirmed requires BOTH sides observed: the
+                            # caller's identity AND the owning account's.
+                            "observed": bool(
+                                (identities.get(label) or {}).get("observed")
+                                and owner_account
+                                and (identities.get(owner_account) or {}).get("observed")
+                            ),
+                        })
+                    observed_mismatch = any(m["observed"] for m in mismatches)
+                    if distinct_owners:
+                        outcome = {
+                            "object_id": obj_id, "result": "not_detected",
+                            "reason": "responses contain different owner identities — per-account records",
+                            "statuses": [r.status_code for r in responses],
+                            "owners": owners,
+                        }
+                    elif same_identity:
+                        outcome = {
+                            "object_id": obj_id, "result": "inconclusive",
+                            "reason": "both credentials resolve to the same caller identity",
+                            "statuses": [r.status_code for r in responses],
+                        }
+                    elif mismatches and observed_mismatch:
+                        outcome = {
+                            "object_id": obj_id, "result": "confirmed",
+                            "reason": "object owner is another configured account's observed identity",
+                            "statuses": [r.status_code for r in responses],
+                            "owner": owner, "mismatches": mismatches,
+                        }
+                    elif mismatches:
+                        outcome = {
+                            "object_id": obj_id, "result": "potential",
+                            "reason": "object owner differs from caller; attribution or identity evidence insufficient for confirmation",
+                            "statuses": [r.status_code for r in responses],
+                            "owner": owner, "mismatches": mismatches,
+                        }
+                    else:
+                        outcome = {
+                            "object_id": obj_id, "result": "potential",
+                            "reason": "two accounts read the same object; ownership could not be established",
+                            "statuses": [r.status_code for r in responses],
+                            "identical_bodies": responses[0].text == responses[1].text,
+                        }
+            else:
+                outcome = {"object_id": obj_id, "result": "inconclusive", "reason": f"unexpected statuses {[r.status_code for r in responses]}", "statuses": [r.status_code for r in responses]}
+
+            outcomes.append(outcome)
+            if rank[outcome["result"]] > rank[best]:
+                best = outcome["result"]
+            if best == "confirmed":
+                break
+
+        if best in ("confirmed", "potential"):
+            confirmed = best == "confirmed"
+            findings.append(
+                FindingDraft(
+                    title=(
+                        "BOLA confirmed: object readable by unauthorized account"
+                        if confirmed else
+                        "Possible BOLA: same object readable by two accounts"
+                    ),
+                    category="authorization",
+                    severity="high",
+                    confidence="confirmed" if confirmed else "potential",
+                    check_id="http.bola",
+                    owasp=OWASP["BOLA"],
+                    explanation=(
+                        f"{ep.method} {ep.path}: object-level access testing "
+                        f"produced a '{best}' result. "
+                        + (
+                            "An object's recorded owner identity differs from a "
+                            "caller's observed identity — unauthorized access is "
+                            "demonstrated."
+                            if confirmed else
+                            "Two accounts read the same object, but ownership "
+                            "semantics could not be fully established. Shared "
+                            "resources and same-principal tokens are possible."
+                        )
+                    ),
+                    impact=(
+                        "Cross-account data exposure (PII, orders, documents)."
+                    ),
+                    remediation=(
+                        "Enforce object-level authorization: verify on every "
+                        "request that the caller owns or may access the object."
+                    ),
+                    evidence={
+                        "detection_result": best,
+                        "confidence_reason": "owner-identity mismatch observed" if confirmed else "insufficient identity evidence",
+                        "requires_auth_declared": ep.requires_auth,
+                        "caller_identities": {
+                            label: ({"identity": i["identity"], "source": i["source"]} if i else None)
+                            for label, i in identities.items()
+                        },
+                        "object_tests": outcomes,
+                    },
+                    endpoint_method=ep.method,
+                    endpoint_path=ep.path,
                 )
-                break  # one finding per endpoint is enough
+            )
+        elif best == "inconclusive" and outcomes:
+            inconclusive_notes.append(f"{ep.method} {ep.path}")
+
+    credentials_rejected = bool(identities) and all(
+        i and i.get("rejected") for i in identities.values()
+    )
+    if credentials_rejected and not findings:
+        findings.append(
+            FindingDraft(
+                title="Dynamic authorization tests inconclusive: test credentials rejected",
+                category="authentication",
+                severity="info",
+                confidence="informational",
+                check_id="http.bola",
+                owasp=OWASP["BOLA"],
+                explanation=(
+                    "Object-level probes could not reach a conclusion on: "
+                    + ", ".join(inconclusive_notes[:5])
+                    + ". Check that configured test credentials are valid."
+                ),
+                impact="BOLA coverage is incomplete for these endpoints.",
+                remediation="Verify test account tokens and re-run dynamic testing.",
+                evidence={"inconclusive_endpoints": inconclusive_notes, "detection_result": "inconclusive"},
+            )
+        )
     return findings
 
 
@@ -450,7 +698,7 @@ async def check_bfla(ctx: ScanContext) -> list[FindingDraft]:
                     ),
                     impact="Non-privileged users can invoke administrative functions.",
                     remediation="Enforce role-based access control server-side on privileged operations.",
-                    evidence={"status": 200, "account": "non-admin test account", "body": _snippet(resp.text, 300)},
+                    evidence={"status": 200, "account": "non-admin test account", "body": _snippet(ctx.redact(resp.text), 300)},
                     endpoint_method=ep.method,
                     endpoint_path=ep.path,
                 )
@@ -513,62 +761,12 @@ async def check_mass_assignment(ctx: ScanContext) -> list[FindingDraft]:
                     ),
                     impact="Privilege escalation and unauthorized attribute modification.",
                     remediation="Bind requests to an explicit DTO/allow-list; never mass-assign client input to models.",
-                    evidence={"status": resp.status_code, "echoed_fields": True, "body": _snippet(resp.text, 300)},
+                    evidence={"status": resp.status_code, "echoed_fields": True, "body": _snippet(ctx.redact(resp.text), 300)},
                     endpoint_method=ep.method,
                     endpoint_path=ep.path,
                 )
             )
     return findings
-
-
-async def check_injection(ctx: ScanContext) -> list[FindingDraft]:
-    """API8: probe string parameters for error-based injection indicators."""
-    if not ctx.dynamic:
-        return []
-    findings: list[FindingDraft] = []
-    payloads = ["sentinel' OR '1'='1", "sentinel\"); DROP TABLE--"]
-
-    for ep in ctx.endpoints[:_MAX_ENDPOINTS_PER_CHECK]:
-        query_params = [
-            p.get("name") for p in ep.parameters
-            if isinstance(p, dict) and (p.get("in") == "query")
-        ]
-        for pname in query_params[:2]:
-            for payload in payloads:
-                path = _fill_path(ep.path)
-                sep = "&" if "?" in path else "?"
-                url = f"{path}{sep}{pname}={payload}"
-                resp = await ctx.get(url)
-                if resp is None:
-                    continue
-                if resp.status_code >= 500 and ERROR_KEYWORDS.search(resp.text):
-                    findings.append(
-                        FindingDraft(
-                            title="Injection indicator: error disclosure on crafted input",
-                            category="injection",
-                            severity="medium",
-                            confidence="potential",
-                            check_id="http.injection",
-                            owasp=OWASP["INJECTION"],
-                            explanation=(
-                                f"{ep.method} {ep.path} returned HTTP {resp.status_code} "
-                                f"containing database/error keywords when parameter "
-                                f"'{pname}' was probed. This is an indicator, not proof "
-                                "of exploitability."
-                            ),
-                            impact="Possible SQL/NoSQL injection and internal error disclosure.",
-                            remediation="Use parameterized queries/prepared statements; return generic error messages.",
-                            evidence={"param": pname, "status": resp.status_code, "body": _snippet(resp.text, 300)},
-                            endpoint_method=ep.method,
-                            endpoint_path=ep.path,
-                        )
-                    )
-                    break
-            else:
-                continue
-            break
-    return findings
-
 
 async def check_rate_limiting(ctx: ScanContext) -> list[FindingDraft]:
     """API4: burst a few GET endpoints; flag absence of 429/Retry-After."""

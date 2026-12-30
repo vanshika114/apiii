@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import Endpoint, Finding, Scan, Target
 from app.risk.engine import FindingDraft, OWASP, severity_rank
-from app.scanner.checks import http_checks, spec_checks
+from app.scanner.checks import http_checks, injection_checks, spec_checks
 from app.scanner.context import ScanContext
 from app.security.ssrf import PinnedAsyncTransport, TargetValidationError, validate_scan_url
 
@@ -40,7 +40,7 @@ HTTP_CHECKS = [
     http_checks.check_bola,
     http_checks.check_bfla,
     http_checks.check_mass_assignment,
-    http_checks.check_injection,
+    injection_checks.check_injection,
     http_checks.check_rate_limiting,
 ]
 

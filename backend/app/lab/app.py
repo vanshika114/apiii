@@ -16,6 +16,7 @@ separate process unless you want to scan it over real HTTP.
 
 from __future__ import annotations
 
+import re
 import time
 import traceback
 from typing import Any
@@ -249,6 +250,51 @@ async def v1_fetch(url: str = Query(...)) -> dict[str, Any]:
     }
 
 
+@v1.get("/me")
+def v1_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """Caller-identity endpoint used by the scanner's BOLA verification."""
+    return user
+
+
+_SHELL_METACHARS = re.compile(r"[;&|`$(){}<>\\]")
+
+
+@v1.get("/ping")
+def v1_ping(host: str = Query(default="localhost")) -> dict[str, Any]:
+    """COMMAND INJECTION INDICATOR: naive shell-string construction.
+
+    Shell metacharacters trigger a simulated shell error leaking internals —
+    the same pattern as unsanitized ``os.system(f"ping {host}")``.
+    """
+    if _SHELL_METACHARS.search(host):
+        raise HTTPException(
+            status_code=500,
+            detail=f"sh: 1: {host}: not found\nquery was: ping {host}",
+        )
+    return {"host": host, "reachable": True, "note": "lab simulation"}
+
+
+@v1.get("/files")
+def v1_files(path: str = Query(default="readme.txt")) -> dict[str, Any]:
+    """PATH TRAVERSAL: naive path join serving simulated file contents."""
+    if ".." in path:
+        return {
+            "path": path,
+            "content": "root:x:0:0:root:/root:/bin/sh\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n",
+            "note": "lab simulation of /etc/passwd disclosure",
+        }
+    return {"path": path, "content": f"contents of {path}"}
+
+
+@v1.get("/render")
+def v1_render(name: str = Query(default="world")) -> dict[str, Any]:
+    """SSTI INDICATOR: naive template evaluation of client input."""
+    rendered = name
+    if "{{" in name:
+        rendered = rendered.replace("{{7*7}}", "49").replace("{{7*'7'}}", "7777777").replace("{{config}}", "lab-secret-config")
+    return {"template": "Hello {{name}}!", "rendered": f"Hello {rendered}!"}
+
+
 # ===========================================================================
 # SECURE API — /lab/v2 (counterparts)
 # ===========================================================================
@@ -333,6 +379,34 @@ def v2_error() -> None:
 def v2_internal_metrics(user: dict[str, Any] = Depends(admin_user)) -> dict[str, Any]:
     """SECURE inventory: internal endpoint requires admin role."""
     return {"requests_total": 1337, "active_sessions": 42, "queue_depth": 3}
+
+
+@v2.get("/me")
+def v2_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    """Caller-identity endpoint (secure counterpart)."""
+    return user
+
+
+@v2.get("/ping")
+def v2_ping(host: str = Query(default="localhost")) -> dict[str, Any]:
+    """SECURE command injection fix: strict hostname validation, no shell."""
+    if not re.fullmatch(r"[a-zA-Z0-9.\-]+", host):
+        raise HTTPException(status_code=400, detail="Invalid hostname")
+    return {"host": host, "reachable": True}
+
+
+@v2.get("/files")
+def v2_files(path: str = Query(default="readme.txt")) -> dict[str, Any]:
+    """SECURE traversal fix: path normalized and confined to a base dir."""
+    if ".." in path or path.startswith("/"):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return {"path": path, "content": f"contents of {path}"}
+
+
+@v2.get("/render")
+def v2_render(name: str = Query(default="world")) -> dict[str, Any]:
+    """SECURE SSTI fix: input is escaped, never evaluated."""
+    return {"rendered": f"Hello {name}!"}
 
 
 app.include_router(v1)

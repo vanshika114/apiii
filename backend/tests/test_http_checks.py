@@ -9,7 +9,7 @@ import pytest
 
 from app.lab import data
 from app.lab.app import app as lab_app
-from app.scanner.checks import http_checks
+from app.scanner.checks import http_checks, injection_checks
 from helpers import make_ctx, make_endpoint, run_check
 
 BASE = "http://127.0.0.1:8001"
@@ -130,6 +130,9 @@ def test_bola_detected_on_v1_not_v2() -> None:
     v1_findings, v2_findings = _run(go())
     assert len(v1_findings) == 1
     assert v1_findings[0].severity == "high"
+    # v0.4.0: /me identity resolution demonstrates owner mismatch -> confirmed.
+    assert v1_findings[0].confidence == "confirmed"
+    assert v1_findings[0].evidence["detection_result"] == "confirmed"
     assert v2_findings == []
 
 
@@ -163,7 +166,7 @@ def test_injection_indicator_on_v1() -> None:
     async def go():
         async with _client() as client:
             ctx = make_ctx(client, base_url=BASE, endpoints=V1_ENDPOINTS, config=DYNAMIC_CONFIG)
-            return await http_checks.check_injection(ctx)
+            return await injection_checks.check_injection(ctx)
 
     findings = _run(go())
     assert any(f.endpoint_path == "/lab/v1/search" for f in findings)
@@ -173,7 +176,7 @@ def test_injection_not_flagged_on_v2() -> None:
     async def go():
         async with _client() as client:
             ctx = make_ctx(client, base_url=BASE, endpoints=V2_ENDPOINTS, config=DYNAMIC_CONFIG)
-            return await http_checks.check_injection(ctx)
+            return await injection_checks.check_injection(ctx)
 
     findings = _run(go())
     assert all(f.endpoint_path != "/lab/v2/search" for f in findings)
@@ -247,7 +250,7 @@ def test_bola_potential_for_cross_account_object() -> None:
     assert len(findings) == 1
     assert findings[0].confidence == "potential"
     assert findings[0].severity == "high"
-    assert findings[0].evidence["statuses"] == [200, 200]
+    assert findings[0].evidence["object_tests"][0]["statuses"] == [200, 200]
 
 
 def test_bola_potential_even_when_spec_declares_auth() -> None:
@@ -314,7 +317,7 @@ def test_bola_shared_object_documented_as_potential() -> None:
     findings = _run_with_client(go)
     assert len(findings) == 1
     assert findings[0].confidence == "potential"
-    assert findings[0].evidence["identical_bodies"] is True
+    assert findings[0].evidence["object_tests"][0]["identical_bodies"] is True
 
 
 def test_bola_no_finding_for_asymmetric_payload_shapes() -> None:

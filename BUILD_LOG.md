@@ -1,17 +1,46 @@
-# Build Log
+﻿# Build Log
 
-## v0.3.1 — Adversarial Findings Remediation
+## v0.4.0 â€” Advanced Security Detection Intelligence
+
+### Implemented (milestones per docs/V0.4.0_IMPLEMENTATION_PLAN.md)
+
+- **BOLA evidence-backed verification** (`http_checks.check_bola` rewrite):
+  caller identity resolution via `/me`-style endpoints + API-prefix variants;
+  `test_accounts` accepts `{token, identity}` (hints unverified); per-object
+  outcomes `confirmed`/`potential`/`inconclusive`/`not_detected`; CONFIRMED
+  only on observed owner-identity mismatch; same-identity credentials â†’
+  inconclusive; rejected credentials â†’ informational finding.
+- **Categorized injection** (`checks/injection_checks.py`, new): baseline-vs-
+  payload differential for `sqli_error`, `sqli_boolean`, `cmdi`, `traversal`,
+  `ssti` (confirmed only on double template evaluation). Payload-echo stripping
+  prevents parameter-reflection false positives. Replaces old single-probe
+  `http_checks.check_injection` (removed).
+- **Auth-aware + redaction**: `auth_enforcement` records detection_result;
+  `ScanContext.redact()` strips configured credentials from evidence.
+- **Lab fixtures**: `/lab/v1|v2/me`, `/ping`, `/files`, `/render`.
+- **E2E flake fix**: compare-test waits for baseline select population.
+
+### Tests (v0.4.0)
+
+- Backend: **146 passed** (+29: test_bola_v2.py Ã—10, test_injection.py Ã—14,
+  lab fixture tests, redaction test).
+- Frontend vitest 4 passed; production build clean; Playwright 5/5.
+- Live lab scan (target 11, scan 19): 32 findings â€” BOLA **confirmed** on
+  `/lab/v1/users/{user_id}`, SSTI **confirmed** on `/lab/v1/render`,
+  cmdi/traversal/sqli_error potential; **0 confirmed findings on /lab/v2**.
+
+## v0.3.1 â€” Adversarial Findings Remediation
 
 ### Implemented (per docs/ADVERSARIAL_REVIEW_V0.3.0.md)
 
 - **V1**: removed `_validated_hosts` cache from pinned transports; every
   request is validated and (for external HTTP) pinned. `pin_request_candidates`
   returns ordered IP candidates; transports fall back across them on
-  connect-level errors only. Invalid ports/credentials → `ConnectError`.
+  connect-level errors only. Invalid ports/credentials â†’ `ConnectError`.
 - **V2**: `validate_scan_url(allow_local=True)` now resolves hostnames and
   requires ALL answers loopback; fail-closed on resolution errors. Applies
   to scan targets and spec_url fetches.
-- **W2**: `run_scan` no longer mutates discovery `Endpoint` rows — checks get
+- **W2**: `run_scan` no longer mutates discovery `Endpoint` rows â€” checks get
   `SimpleNamespace` copies with adjusted paths; findings link via explicit map.
 - **W6**: BOLA requires both responses to be JSON dicts.
 - **W7**: `#compare-baseline` stable selector in ScanDetail + e2e.
@@ -27,14 +56,14 @@
 - V1/V2 old-code misbehavior reproduced before patching (documented in
   ADVERSARIAL_REVIEW_V0.3.0.md remediation note).
 
-## v0.3.0 — Security Hardening Sprint
+## v0.3.0 â€” Security Hardening Sprint
 
 ### Implemented (per docs/SECOND_STAGE_REVIEW.md)
 
 **SSRF hardening**
 - `app/security/ssrf.py` rewritten: `resolve_host_ips`, `pin_request_url`,
   `PinnedSyncTransport`, `PinnedAsyncTransport` (per-host validation cache,
-  HTTP→IP pinning with Host-header preservation, credentials rejection).
+  HTTPâ†’IP pinning with Host-header preservation, credentials rejection).
 - `openapi_parser.py`: rejects path keys not starting with single `/`.
 - `ScanContext._request`: rejects absolute/protocol-relative paths.
 - Scan engine + spec fetch clients: pinned transports + `trust_env=False`;
@@ -47,8 +76,8 @@
 **Scan lifecycle**
 - `get_scan_lock`/`SCAN_LOCKS` per-target serialization; `POST /api/scans`
   returns 409 on conflict.
-- `scan_timeout_seconds` (settings + per-scan config) → whole-scan deadline;
-  timeout ⇒ `failed` + partial findings preserved.
+- `scan_timeout_seconds` (settings + per-scan config) â†’ whole-scan deadline;
+  timeout â‡’ `failed` + partial findings preserved.
 - `recover_interrupted_scans` at startup marks orphaned pending/running
   scans `failed`.
 
@@ -118,16 +147,16 @@
 
 ### Tests executed
 
-- `backend`: `pytest -q` → **65 passed** (parser, spec checks, HTTP checks vs
+- `backend`: `pytest -q` â†’ **65 passed** (parser, spec checks, HTTP checks vs
   lab via ASGI transport, lab behavior, risk engine, reports, full API
   workflow with real uvicorn-hosted lab).
-- `frontend`: `npm test` → 4 passed; `npm run build` → clean (tsc + vite).
+- `frontend`: `npm test` â†’ 4 passed; `npm run build` â†’ clean (tsc + vite).
 
 ### Known limitations
 
 - Scans run synchronously inside the request (fine for lab/small APIs;
   background jobs would be needed for large targets).
-- BOLA detection is heuristic (two accounts, same object → potential unless
+- BOLA detection is heuristic (two accounts, same object â†’ potential unless
   spec declares auth).
 - Injection check detects error-disclosure indicators, not exploitation.
 - PDF report is a minimal text PDF (no styling/charts).

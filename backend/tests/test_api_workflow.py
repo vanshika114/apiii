@@ -227,3 +227,58 @@ def test_spec_url_lab_allows_loopback_spec(client: TestClient, lab_server: str) 
     )
     assert r2.status_code == 201, r2.text
     assert r2.json()["endpoints_discovered"] > 0
+
+
+def test_scan_config_never_exposes_tokens(client: TestClient) -> None:
+    """D6: credentials must be masked in every scan API serialization."""
+    r = client.post(
+        "/api/targets",
+        json={"name": "cred-test", "base_url": "http://127.0.0.1:9", "target_type": "lab"},
+    )
+    assert r.status_code == 201, r.text
+    target = r.json()
+
+    cfg = {
+        "dynamic_testing": True,
+        "auth_token": "auth-secret-999",
+        "test_accounts": {
+            "user_a": "super-secret-token-123",
+            "user_b": {"token": "tok-b-secret", "identity": "bob"},
+        },
+    }
+    r = client.post("/api/scans", json={"target_id": target["id"], "config": cfg})
+    assert r.status_code == 201, r.text
+    scan = r.json()
+
+    blob = json.dumps(scan["config"])
+    for secret in ("super-secret-token-123", "tok-b-secret", "auth-secret-999"):
+        assert secret not in blob
+    assert scan["config"]["test_accounts"]["user_a"] == "***REDACTED***"
+    assert scan["config"]["test_accounts"]["user_b"]["token"] == "***REDACTED***"
+    assert scan["config"]["test_accounts"]["user_b"]["identity"] == "bob"
+    assert scan["config"]["auth_token"] == "***REDACTED***"
+
+    # GET single + list are masked too.
+    r = client.get(f"/api/scans/{scan['id']}")
+    assert "super-secret" not in json.dumps(r.json())
+    r = client.get("/api/scans")
+    assert all("super-secret" not in json.dumps(s) for s in r.json())
+
+
+def test_scan_report_never_exposes_tokens(client: TestClient) -> None:
+    """D6: exported reports must not contain configured credentials."""
+    r = client.post(
+        "/api/targets",
+        json={"name": "cred-report", "base_url": "http://127.0.0.1:9", "target_type": "lab"},
+    )
+    target = r.json()
+    cfg = {"test_accounts": {"user_a": "report-secret-token"}}
+    r = client.post("/api/scans", json={"target_id": target["id"], "config": cfg})
+    scan = r.json()
+
+    r = client.post(f"/api/scans/{scan['id']}/reports", json={"format": "json"})
+    assert r.status_code == 201, r.text
+    report_id = r.json()["id"]
+    dl = client.get(f"/api/reports/{report_id}/download")
+    assert dl.status_code == 200
+    assert b"report-secret-token" not in dl.content

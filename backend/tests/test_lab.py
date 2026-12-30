@@ -156,3 +156,52 @@ def test_lab_openapi_includes_both_versions(client: TestClient) -> None:
     paths = spec["paths"]
     assert "/lab/v1/users/{user_id}" in paths
     assert "/lab/v2/users/{user_id}" in paths
+
+
+# --- v0.4.0 fixtures: identity + injection categories ----------------------
+
+def test_v1_me_returns_caller_identity(client: TestClient) -> None:
+    r = client.get("/lab/v1/me", headers=ALICE)
+    assert r.status_code == 200
+    assert r.json()["username"] == "alice"
+
+
+def test_v2_me_returns_caller_identity(client: TestClient) -> None:
+    r = client.get("/lab/v2/me", headers=BOB)
+    assert r.status_code == 200
+    assert r.json()["username"] == "bob"
+
+
+def test_v1_ping_command_injection_indicator(client: TestClient) -> None:
+    r = client.get("/lab/v1/ping", params={"host": "localhost; id"})
+    assert r.status_code == 500
+    assert "not found" in r.json()["detail"]
+
+
+def test_v2_ping_rejects_metacharacters(client: TestClient) -> None:
+    r = client.get("/lab/v2/ping", params={"host": "localhost; id"})
+    assert r.status_code == 400
+    r = client.get("/lab/v2/ping", params={"host": "example.com"})
+    assert r.status_code == 200
+
+
+def test_v1_files_traversal_disclosure(client: TestClient) -> None:
+    r = client.get("/lab/v1/files", params={"path": "../../etc/passwd"})
+    assert r.status_code == 200
+    assert "root:x:0:0" in r.json()["content"]
+
+
+def test_v2_files_blocks_traversal(client: TestClient) -> None:
+    r = client.get("/lab/v2/files", params={"path": "../../etc/passwd"})
+    assert r.status_code == 400
+
+
+def test_v1_render_ssti_evaluation(client: TestClient) -> None:
+    r = client.get("/lab/v1/render", params={"name": "{{7*7}}"})
+    assert "49" in r.json()["rendered"]
+
+
+def test_v2_render_escapes_input(client: TestClient) -> None:
+    r = client.get("/lab/v2/render", params={"name": "{{7*7}}"})
+    assert "49" not in r.json()["rendered"]
+    assert "{{7*7}}" in r.json()["rendered"]

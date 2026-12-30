@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from urllib.parse import quote, quote_plus
 
 from app.risk.engine import FindingDraft
 
@@ -40,8 +41,47 @@ class ScanContext:
 
     @property
     def test_accounts(self) -> dict[str, str]:
+        """Label -> bearer token. Accepts plain strings or {token, identity}."""
         accounts = self.config.get("test_accounts") or {}
-        return {str(k): str(v) for k, v in accounts.items() if v}
+        tokens: dict[str, str] = {}
+        for label, value in accounts.items():
+            if isinstance(value, dict):
+                token = value.get("token")
+            else:
+                token = value
+            if token:
+                tokens[str(label)] = str(token)
+        return tokens
+
+    @property
+    def account_identities(self) -> dict[str, str]:
+        """Label -> caller-supplied identity hint (unverified)."""
+        accounts = self.config.get("test_accounts") or {}
+        hints: dict[str, str] = {}
+        for label, value in accounts.items():
+            if isinstance(value, dict) and value.get("identity"):
+                hints[str(label)] = str(value["identity"])
+        return hints
+
+    def redact(self, text: str) -> str:
+        """Remove configured credentials from text before it is stored.
+
+        Covers the literal secret plus its URL-encoded forms (``%XX`` and
+        ``+``-for-space). Matching stays exact — no broad patterns — so
+        redaction cannot destroy unrelated evidence.
+        """
+        secrets = list(self.test_accounts.values())
+        auth_token = self.config.get("auth_token")
+        if auth_token:
+            secrets.append(str(auth_token))
+        for secret in secrets:
+            if not secret or len(secret) < 4:
+                continue
+            variants = {secret, quote(secret, safe=""), quote_plus(secret, safe="")}
+            for variant in variants:
+                if variant:
+                    text = text.replace(variant, "***REDACTED***")
+        return text
 
     def budget_ok(self, cost: int = 1) -> bool:
         return self.request_count + cost <= self.max_requests

@@ -11,6 +11,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from app.security.redaction import redact_scan_config
+
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 
 
@@ -78,7 +80,7 @@ def build_report_data(
             "status": scan.status,
             "started_at": scan.started_at.isoformat() if scan.started_at else None,
             "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
-            "config": scan.config or {},
+            "config": redact_scan_config(scan.config or {}),
         },
         "target": {
             "id": target.id,
